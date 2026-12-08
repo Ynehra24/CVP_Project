@@ -1,0 +1,441 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[margin=0.55in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage[font=scriptsize,skip=2pt]{caption}
+\usepackage[font=scriptsize,skip=1pt]{subcaption}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cite}
+
+\setlength{\textfloatsep}{5pt}
+\setlength{\floatsep}{5pt}
+\setlength{\intextsep}{5pt}
+\setlength{\abovecaptionskip}{2pt}
+\setlength{\belowcaptionskip}{2pt}
+\setlength{\parskip}{2pt}
+\titlespacing*{\section}{0pt}{6pt}{2pt}
+\titlespacing*{\subsection}{0pt}{4pt}{1pt}
+
+\definecolor{teagreen}{HTML}{1E462F}
+\definecolor{teamed}{HTML}{3B7A57}
+\definecolor{tealight}{HTML}{EEF4EF}
+\definecolor{accentblue}{HTML}{2B6CB0}
+\definecolor{accentpurple}{HTML}{7B4B94}
+\definecolor{accentorange}{HTML}{C05621}
+\definecolor{warnred}{HTML}{9B2C2C}
+\definecolor{warnlight}{HTML}{FFF5F5}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=teagreen,
+  citecolor=accentblue,
+  urlcolor=accentblue
+}
+
+\tikzset{
+  pnode/.style={rectangle, rounded corners=2pt, draw=teagreen, fill=tealight, thick, align=center, font=\tiny, inner sep=2.5pt},
+  pdark/.style={rectangle, rounded corners=2pt, draw=teagreen, fill=teagreen, text=white, thick, align=center, font=\tiny\bfseries, inner sep=3pt},
+  pwarn/.style={rectangle, rounded corners=2pt, draw=warnred, fill=warnlight, text=warnred, thick, align=center, font=\tiny, inner sep=2.5pt},
+  parrow/.style={-{Stealth[length=1.5mm]}, thick, teagreen},
+  warrow/.style={-{Stealth[length=1.5mm]}, thick, warnred}
+}
+
+\title{\vspace{-1.2cm}\textbf{Automated Fine Leaf Content (FLC\%) Estimation in Tea Leaves via SAM3 Segmentation and Dual Ballometric--Gravimetric Mathematical Proxies}}
+\author{Trinav Talukdar \quad Yatharth Nehra \\
+\small Department of Computer Science and Artificial Intelligence, Plaksha University \quad (\texttt{December 2026})}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-0.6cm}
+
+\begin{abstract}
+\footnotesize
+Manual Fine Leaf Content (FLC\%) grading in plucked tea shoots takes 15--30 minutes per lot, is destructive, and suffers from inter-grader subjectivity. We present an end-to-end computer vision and morphometric estimation pipeline evaluated on 5,633 COCO-annotated tea shoot images (3,313 deduplicated unique stems; 29,913 bounding boxes). Following catastrophic forgetting in our midterm YOLOv8 fine-tuning attempt on 17 local images (zero test detections) and the geometric error of axis-aligned bounding boxes ($\sim$65\% background pixels), we pivot to box- and text-prompted segmentation using \texttt{facebook/sam3} (SAM3). We document every iteration from Midterm YOLOv8 through SAM3 V1--V4 and the Dual-Method framework with visual flowcharts, failure diagnostics, and V3-vs-V4 cross-comparisons. At threshold $t=0.5$, SAM3 yields 99.997\% usable masks (29,907/29,908). Across 16,301 primary particles (7,212 fine, 9,089 coarse), Mann--Whitney U tests show strong size separation (coarse mean area $+42.8\%$, $p < 10^{-100}$, Cliff's $\delta = -0.245$), whereas shape descriptors (\texttt{aspect\_ratio} $p=0.54$, \texttt{solidity} $p=0.19$) do not separate classes. Across 18 transparent FLC\% estimators (4 baselines: 35.65\%--44.25\%; 6 Ballometric: 35.73\%--44.24\%, Geometry Index 37.67\% [36.69, 38.67]; 8 Gravimetric: 29.42\%--41.00\%) and 123 sensitivity configurations, the unobservable density--thickness ratio $r = (\rho_f t_f)/(\rho_c t_c)$ dominates uncertainty, while SAM3 threshold drift stays $\le 1.03$\,pp. Because no public dataset pairs photos with physical weights, all outputs are framed as uncalibrated mathematical proxies ready for paired lab calibration.
+\end{abstract}
+
+\section{Problem Statement and Industry Reference Methods}
+Fine Leaf Content (FLC\%) governs tea leaf grade, auction valuation, and plucking quality \cite{tocklai_manufacture}. Shoots are grouped into \textbf{fine} (single bud, \texttt{1+B}, \texttt{2+B}) and \textbf{coarse} (\texttt{3+B}, mature open leaf, banji, stalk) \cite{kkhsou_plucking}:
+\begin{equation}
+  \mathrm{FLC\%} = 100 \times \frac{W_{\mathrm{fine}}}{W_{\mathrm{fine}} + W_{\mathrm{coarse}}},
+\end{equation}
+where $W_i$ is defined by two physical standards: (1) \textbf{Gravimetric} (analytical balance mass $m_i$ in grams) and (2) \textbf{Ballometric (Tocklai TRA)} (sample weighed against 100 standard metal balls/coins, then fine fraction weighed against that reference---mass-referenced sorting, not unweighted counting) \cite{tocklai_manufacture}. Manual sorting takes 15--30\,min/lot, is destructive, and is subjective. \textbf{Epistemic Boundary:} No public tea dataset pairs photos with physical balance weights or Ballometric counts; all outputs here are \emph{image-derived mathematical proxies}, not calibrated mass measurements.
+
+\section{Midterm YOLOv8 Failure and Architectural Pivot}
+Our midterm baseline used Ultralytics YOLOv8 \cite{jocher2023yolov8} in two stages (Figure~\ref{fig:yolo_sam3_pivot}): (1) \textbf{Stage 1:} trained on 1,080 public images \cite{roboflow_teabuds} (130 val, 1280\,px, $\mathrm{lr}=0.001$), detecting \texttt{oneleafOnebud} and \texttt{twoleafOnebud}; (2) \textbf{Stage 2:} fine-tuned on 17 local images (12 train / 3 val / 2 test, $\mathrm{lr}=0.0001$), causing \textbf{catastrophic forgetting and zero test detections}. Exploratory SAM/SAM 2.1 tests \cite{kirillov2023segment,ravi2024sam2} also showed that bounding boxes include $\sim$65\% background (median \texttt{extent\_fill\_ratio} $0.337$ fine, $0.355$ coarse), motivating our pivot to box-prompted \texttt{facebook/sam3} \cite{meta_sam3}.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[node distance=0.35cm]
+  \node[pdark, text width=2.6cm] (d1)
+    {\includegraphics[width=1.7cm,height=1.45cm,keepaspectratio]{figures/pipeline_stages/ex1_01_original.jpg}\\[1pt]
+    \textbf{1. Public Dataset}\\1,080 train / 130 val\\(\texttt{tea-owzom-e2yqt})};
+  \node[pnode, text width=2.7cm, right=of d1] (s1)
+    {\includegraphics[width=1.7cm,height=1.45cm,keepaspectratio]{figures/pipeline_stages/ex1_02_coco_boxes.jpg}\\[1pt]
+    \textbf{2. YOLOv8 Stage 1}\\1280\,px, Mosaic+Mixup,\\$\mathrm{lr}=10^{-3}$ (4 classes)};
+  \node[pwarn, text width=2.8cm, right=of s1] (s2)
+    {\includegraphics[width=1.7cm,height=1.45cm,keepaspectratio]{figures/flow_icons/icon_yolo_zero.jpg}\\[1pt]
+    \textbf{3. Stage 2 Fine-Tune}\\17 local (12 tr), $\mathrm{lr}=10^{-4}$\\$\to$ \textbf{0 test detections}};
+  \node[pdark, text width=2.7cm, right=of s2] (piv)
+    {\includegraphics[width=1.7cm,height=1.45cm,keepaspectratio]{figures/pipeline_stages/ex1_04_sam3_instances_t05.jpg}\\[1pt]
+    \textbf{4. Pivot to SAM3}\\Box+text prompt masks\\(strips $\sim$65\% bg.)};
+  \draw[parrow] (d1.east) -- (s1.west);
+  \draw[warrow] (s1.east) -- (s2.west);
+  \draw[parrow] (s2.east) -- (piv.west);
+\end{tikzpicture}%
+}
+\caption{\textbf{Midterm YOLOv8 $\to$ SAM3 Pivot:} (1) Public COCO shoots feed (2) YOLOv8 base training (1280\,px, Mosaic/Mixup). (3) Fine-tuning on 12 local images overwrites decision boundaries (catastrophic forgetting, 0 test boxes). (4) Pivoting to box-prompted \texttt{facebook/sam3} decouples detection from pixel-accurate mask extraction.}
+\label{fig:yolo_sam3_pivot}
+\end{figure}
+
+\section{Dataset Audit, Deduplication, and Leakage Control}
+We use the Roboflow COCO export \texttt{tea project.v2i.coco} (\texttt{dhanush-p16xw/tea-project}, v2, CC BY 4.0) \cite{roboflow_tea_project}: $640 \times 640$\,px stretched RGB images (EXIF stripped), bounding boxes $[x,y,w,h]$, zero polygon masks, and no camera-height metadata (Table~\ref{tab:dataset}). Grouping by base stem prefix (\texttt{.rf.<hash>} stripped) confirms zero stem leakage across splits. Deduplicating \texttt{train}'s $2\times$ augmentation to \texttt{is\_unique\_stem\_rep1} yields \textbf{3,313 unique stems} and 16,302 primary annotations (7,213 \texttt{fine}, 9,089 \texttt{coarse}). Two empty \texttt{train} images (\texttt{id=296, 3215}) and one \texttt{unsure}-only \texttt{test} image (\texttt{id=328}) are excluded, leaving 3,311 valid primary images at $t=0.5$.
+
+\begin{table}[htbp]
+\centering
+\caption{Dataset composition across splits (\texttt{tea project.v2i.coco}).}
+\label{tab:dataset}
+\scriptsize
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{0.92}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Split} & \textbf{Images} & \textbf{Unique Stems} & \textbf{Fine} & \textbf{Coarse} & \textbf{Touching} & \textbf{Unsure} & \textbf{Total Boxes} \\
+\midrule
+Train (2.00$\times$ aug.) & 4,640 & 2,320 & 10,112 & 12,622 & 102 & 1,746 & 24,582 \\
+Valid                     &   664 &   664 &  1,449 &  1,870 &   9 &   241 &  3,569 \\
+Test                      &   329 &   329 &    708 &    908 &   2 &   144 &  1,762 \\
+\textbf{Total}            & \textbf{5,633} & \textbf{3,313} & \textbf{12,269} & \textbf{15,400} & \textbf{113} & \textbf{2,131} & \textbf{29,913} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Per-Version SAM3 Pipeline Architecture (V1 to V4)}
+Figures~\ref{fig:fc_v1_v2} and \ref{fig:fc_v3_v4} illustrate how our SAM3 pipeline evolved across four production iterations to eliminate redundant tensor allocations, Apple MPS synchronization stalls, and morphological artifacts:
+\begin{itemize}[leftmargin=1.3em,itemsep=1.5pt]
+  \item \textbf{V1 (Prototype, 5 images, $t=0.5$):} Validated box+text (\texttt{"tea leaf"}) prompting on \texttt{facebook/sam3}, computing 6 basic NumPy shape fields. However, it recomputed both ViT vision and text encoders for every bounding box and coerced malformed zero-area boxes to $1{\times}1$\,px.
+  \item \textbf{V2 (Multi-Threshold, 100 images, $t\in\{0.3..0.7\}$):} Introduced \texttt{clip\_coco\_bbox} (preserving invalid zero-area boxes cleanly) and upgraded geometry to 10 OpenCV contour/convex-hull descriptors (\texttt{solidity}, \texttt{circularity}, $D_{\mathrm{eq}}$, etc.). However, it invoked \texttt{post\_process\_instance\_segmentation} 5 separate times per box ($\sim$510 full $640^2$ mask interpolations/box) and rewrote monolithic CSVs on every checkpoint ($O(N^2)$ I/O).
+  \item \textbf{V3 (Full \texttt{train}, 4,640 images / 24,582 boxes, 18h\,20m\,50s):} Cached text embeddings once per run and ViT features once per image (\texttt{get\_vision\_features}), and replaced monolithic CSVs with $O(N)$ per-image shards (24,581/24,582 masks succeeded). Yet running 5$\times$ \texttt{post\_process} still interpolated $\sim$12.6M masks, caused 60 boxes to switch \texttt{candidate\_index} across thresholds, and suffered \texttt{floodFill} inversion on border-touching masks.
+  \item \textbf{V4 (Production \texttt{valid+test}, 992 images / 5,326 boxes, 2h\,54m\,19s):} Added explicit \texttt{torch.mps.synchronize()}, ranked all $\sim$102 candidates in pure scalar box math ($0$ mask interpolations), bilinearly upsampled only the top-1 logit once, locked \texttt{candidate\_index} across $t\in[0.3,0.7]$ ($0$ switches), and padded \texttt{floodFill} by 1\,px to fix border inversion (5,326/5,326 succeeded; combined V3+V4 yield: \textbf{29,907/29,908 = 99.997\%}).
+\end{itemize}
+
+For each prompt box, \texttt{Sam3Model} outputs 200 DETR queries; query confidence $c_q = \sigma(\texttt{pred\_logits}_q)\cdot\sigma(\texttt{presence\_logits})$ is filtered at $c_q > 0.05$ ($\approx 102.46$ candidates/box) and ranked against $B_{\mathrm{prompt}}$ via:
+\begin{equation}
+  \mathrm{rank\_score}_q = c_q \cdot \max\!\big(\mathrm{IoU}(B_q, B_{\mathrm{prompt}}),\, 10^{-6}\big)^{w}, \quad w = 1.0,
+\end{equation}
+preventing high-confidence neighboring leaves outside the prompt box from being selected.
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{\textwidth}
+\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[node distance=0.28cm]
+  \node[pdark, text width=2.35cm] (v1a) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/pipeline_stages/ex1_01_original.jpg}\\[1pt] \textbf{V1 Input}\\5 imgs, $640^2$ RGB,\\$t=0.5$ only};
+  \node[pwarn, text width=2.45cm, right=of v1a] (v1b) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/pipeline_stages/ex1_02_coco_boxes.jpg}\\[1pt] \textbf{Box Clipping}\\COCO $[x,y,w,h]$\\(Bug: 0-area$\to 1{\times}1$)};
+  \node[pwarn, text width=2.45cm, right=of v1b] (v1c) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/flow_icons/icon_vit_cache.jpg}\\[1pt] \textbf{Full Forward}\\Re-ran ViT+Text\\every single box};
+  \node[pnode, text width=2.45cm, right=of v1c] (v1d) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/flow_icons/icon_scalar_rank.jpg}\\[1pt] \textbf{Post-Process}\\Interp. $\sim$102 masks\\$\to 640^2$, pick $c_q{\cdot}\mathrm{IoU}$};
+  \node[pnode, text width=2.45cm, right=of v1d] (v1e) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/flow_icons/icon_opencv_contours.jpg}\\[1pt] \textbf{NumPy Geometry}\\6 basic fields +\\union/inst. FLC\%};
+  \draw[parrow] (v1a) -- (v1b); \draw[parrow] (v1b) -- (v1c); \draw[parrow] (v1c) -- (v1d); \draw[parrow] (v1d) -- (v1e);
+\end{tikzpicture}%
+}
+\caption{\textbf{V1 Prototype:} Validates box+text SAM3 prompting on 5 images, but recomputes ViT/text per box and mutates zero-area boxes to $1{\times}1$.}
+\end{subfigure}
+\vspace{2pt}
+\begin{subfigure}[b]{\textwidth}
+\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[node distance=0.28cm]
+  \node[pdark, text width=2.35cm] (v2a) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/pipeline_stages/ex2_01_original.jpg}\\[1pt] \textbf{V2 Input}\\100 imgs, 5 thr.\\($t\in\{0.3..0.7\}$)};
+  \node[pnode, text width=2.45cm, right=of v2a] (v2b) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/pipeline_stages/ex2_02_coco_boxes.jpg}\\[1pt] \textbf{\texttt{clip\_coco\_bbox}}\\Preserves 0-area\\invalid box guard};
+  \node[pwarn, text width=2.55cm, right=of v2b] (v2c) {\includegraphics[width=1.55cm,height=1.25cm,keepaspectratio]{figures/pipeline_stages/threshold_sweep_example1.jpg}\\[1pt] \textbf{5$\times$ Post-Process}\\Interp. $\sim$510 masks/box\\($334$\,MB/call on MPS)};
+  \node[pnode, text width=2.45cm, right=of v2c] (v2d) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/flow_icons/icon_opencv_contours.jpg}\\[1pt] \textbf{10 OpenCV Feats}\\Area, $P$, hull, AR,\\solidity, $D_{\mathrm{eq}}$, circ.};
+  \node[pwarn, text width=2.45cm, right=of v2d] (v2e) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/flow_icons/icon_csv_shards.jpg}\\[1pt] \textbf{Monolithic CSV}\\Re-writes full CSVs\\($O(N^2)$ I/O cost)};
+  \draw[parrow] (v2a) -- (v2b); \draw[parrow] (v2b) -- (v2c); \draw[parrow] (v2c) -- (v2d); \draw[parrow] (v2d) -- (v2e);
+\end{tikzpicture}%
+}
+\caption{\textbf{V2 Multi-Threshold:} Upgrades to 10 OpenCV contour/hull descriptors and 5 thresholds, but repeats full-mask upsampling 5$\times$ per box and uses $O(N^2)$ CSV checkpoints.}
+\end{subfigure}
+\caption{Visual flowcharts of SAM3 Pipeline V1 and V2 with stage-level processing details.}
+\label{fig:fc_v1_v2}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{\textwidth}
+\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[node distance=0.28cm]
+  \node[pdark, text width=2.35cm] (v3a) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/pipeline_stages/ex2_01_original.jpg}\\[1pt] \textbf{V3 Train Run}\\4,640 imgs,\\24,582 boxes};
+  \node[pnode, text width=2.45cm, right=of v3a] (v3b) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/flow_icons/icon_vit_cache.jpg}\\[1pt] \textbf{Feature Caching}\\Text 1$\times$/run + ViT\\1$\times$/img (\texttt{get\_vision})};
+  \node[pwarn, text width=2.55cm, right=of v3b] (v3c) {\includegraphics[width=1.55cm,height=1.25cm,keepaspectratio]{figures/pipeline_stages/threshold_sweep_example2.jpg}\\[1pt] \textbf{5$\times$ Mask Interp.}\\$\sim$12.6M $640^2$ masks\\(18h\,20m\,50s MPS)};
+  \node[pwarn, text width=2.45cm, right=of v3c] (v3d) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/diagnostics/high_fill_ratio_1729.jpg}\\[1pt] \textbf{Per-$t$ Bugs}\\60 cand. switches +\\border \texttt{floodFill} inv.};
+  \node[pnode, text width=2.45cm, right=of v3d] (v3e) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/flow_icons/icon_csv_shards.jpg}\\[1pt] \textbf{$O(N)$ Shards}\\Per-image JSON/CSV\\(24,581/24,582 ok)};
+  \draw[parrow] (v3a) -- (v3b); \draw[parrow] (v3b) -- (v3c); \draw[warrow] (v3c) -- (v3d); \draw[parrow] (v3d) -- (v3e);
+\end{tikzpicture}%
+}
+\caption{\textbf{V3 Full Train:} Caches ViT/text embeddings and switches to $O(N)$ per-image shards, but 5$\times$ \texttt{post\_process} causes 60 cross-threshold candidate switches and border hole-fill inversions.}
+\end{subfigure}
+\vspace{2pt}
+\begin{subfigure}[b]{\textwidth}
+\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[node distance=0.28cm]
+  \node[pdark, text width=2.35cm] (v4a) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/pipeline_stages/ex1_01_original.jpg}\\[1pt] \textbf{V4 Val+Test}\\992 imgs, 5,326\\boxes (2h\,54m)};
+  \node[pnode, text width=2.45cm, right=of v4a] (v4b) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/flow_icons/icon_vit_cache.jpg}\\[1pt] \textbf{Cached + Sync}\\ViT 1$\times$/img +\\MPS \texttt{synchronize}};
+  \node[pnode, text width=2.45cm, right=of v4b] (v4c) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/flow_icons/icon_scalar_rank.jpg}\\[1pt] \textbf{Scalar Box Rank}\\$c_q{\cdot}\mathrm{IoU}$ on 4-vec\\boxes (0 mask interp.)};
+  \node[pnode, text width=2.45cm, right=of v4c] (v4d) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/pipeline_stages/ex1_03_sam3_union_t05.jpg}\\[1pt] \textbf{1-Mask Interp.}\\Bilinear upsample\\top-1 logit ONCE};
+  \node[pdark, text width=2.45cm, right=of v4d] (v4e) {\includegraphics[width=1.45cm,height=1.25cm,keepaspectratio]{figures/pipeline_stages/ex1_04_sam3_instances_t05.jpg}\\[1pt] \textbf{Locked Sweep}\\Fixed \texttt{cand\_idx},\\1\,px pad, 0 switches};
+  \draw[parrow] (v4a) -- (v4b); \draw[parrow] (v4b) -- (v4c); \draw[parrow] (v4c) -- (v4d); \draw[parrow] (v4d) -- (v4e);
+\end{tikzpicture}%
+}
+\caption{\textbf{V4 Production:} Ranks candidate boxes in scalar math without mask upsampling, interpolates only 1 winning mask once, locks \texttt{candidate\_index} across $t\in[0.3,0.7]$, and fixes border \texttt{floodFill} with 1\,px zero-padding.}
+\end{subfigure}
+\caption{Visual flowcharts of SAM3 Pipeline V3 and V4 showing the architectural jump to single-candidate locked inference.}
+\label{fig:fc_v3_v4}
+\end{figure}
+
+\subsection{Stage Walkthroughs, Diagnostics, and V3-vs-V4 Cross-Comparison}
+Figures~\ref{fig:walkthroughs}--\ref{fig:diagnostics} show two 4-stage visual walkthroughs, locked threshold sweeps ($t=0.3..0.7$), and diagnostic edge cases (`ann=5246` failure, V3 border inversion, cross-class overlap). Figure~\ref{fig:v3_v4_cross} cross-compares V3 (\texttt{train}) and V4 (\texttt{valid+test}) directly.
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/pipeline_stages/ex1_01_original.jpg}\caption{Ex1: Raw input.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/pipeline_stages/ex1_02_coco_boxes.jpg}\caption{Ex1: COCO boxes.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/pipeline_stages/ex1_03_sam3_union_t05.jpg}\caption{Ex1: SAM3 union.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/pipeline_stages/ex1_04_sam3_instances_t05.jpg}\caption{Ex1: Instances.}\end{subfigure}
+
+\vspace{2pt}
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/pipeline_stages/ex2_01_original.jpg}\caption{Ex2: Raw input.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/pipeline_stages/ex2_02_coco_boxes.jpg}\caption{Ex2: COCO boxes.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/pipeline_stages/ex2_03_sam3_union_t05.jpg}\caption{Ex2: SAM3 union.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/pipeline_stages/ex2_04_sam3_instances_t05.jpg}\caption{Ex2: Instances.}\end{subfigure}
+\caption{4-stage visual walkthroughs on \texttt{folder-leaf-57-74} (top) and \texttt{folder-8-leaf-25} (bottom). SAM3 strips $\sim$65\% background from COCO boxes.}
+\label{fig:walkthroughs}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\textwidth}\includegraphics[width=\textwidth]{figures/pipeline_stages/threshold_sweep_example1.jpg}\caption{Ex1: $t=0.3..0.7$.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.49\textwidth}\includegraphics[width=\textwidth]{figures/pipeline_stages/threshold_sweep_example2.jpg}\caption{Ex2: $t=0.3..0.7$.}\end{subfigure}
+\caption{Locked-candidate threshold sweeps ($t=0.3..0.7$): shoot boundaries remain stable across thresholds.}
+\label{fig:threshold_sweeps}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/diagnostics/v3_failure_987.jpg}\caption{Sole failure (\texttt{id=987}).}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/diagnostics/high_fill_ratio_1729.jpg}\caption{V3 border bug (fixed V4).}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/diagnostics/fine_coarse_overlap_2578.jpg}\caption{Fine/coarse overlap.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.23\textwidth}\includegraphics[width=\textwidth,height=2.2cm,keepaspectratio]{figures/diagnostics/low_fill_ratio_2402.jpg}\caption{Low fill-ratio shoot.}\end{subfigure}
+\caption{Diagnostic gallery: sole V3 mask failure, V3 \texttt{floodFill} border inversion, cross-class overlap (463,785\,px removed in \texttt{M3a}), and low fill ratio.}
+\label{fig:diagnostics}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.32\textwidth}\includegraphics[width=\textwidth,height=2.6cm,keepaspectratio]{figures/v3_v4_cross/v3_bbox_vs_mask_area.jpg}\caption{V3: BBox vs. Mask.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.32\textwidth}\includegraphics[width=\textwidth,height=2.6cm,keepaspectratio]{figures/v3_v4_cross/v3_threshold_sensitivity.jpg}\caption{V3: Threshold drift.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.32\textwidth}\includegraphics[width=\textwidth,height=2.6cm,keepaspectratio]{figures/v3_v4_cross/v3_flc_method_comparison.jpg}\caption{V3: Baseline FLC.}\end{subfigure}
+
+\vspace{2pt}
+\begin{subfigure}[b]{0.32\textwidth}\includegraphics[width=\textwidth,height=2.6cm,keepaspectratio]{figures/v3_v4_cross/v4_bbox_vs_mask_area.jpg}\caption{V4: BBox vs. Mask.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.32\textwidth}\includegraphics[width=\textwidth,height=2.6cm,keepaspectratio]{figures/v3_v4_cross/v4_threshold_sensitivity.jpg}\caption{V4: Threshold drift.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.32\textwidth}\includegraphics[width=\textwidth,height=2.6cm,keepaspectratio]{figures/v3_v4_cross/v4_flc_method_comparison.jpg}\caption{V4: Baseline FLC.}\end{subfigure}
+\caption{V3 (\texttt{train}, 4,640 images) vs. V4 (\texttt{valid+test}, 992 images) cross-comparison confirming consistent mask geometry and FLC stability.}
+\label{fig:v3_v4_cross}
+\end{figure}
+
+\section{Particle Geometry and Morphometric Separation}
+OpenCV contour analysis \cite{bradski2000opencv} extracts $A_i$, perimeter $P_i$, convex hull area $A_{\mathrm{hull},i}$, equivalent diameter $D_{\mathrm{eq},i} = \sqrt{4A_i/\pi}$, solidity $S_i = A_i / A_{\mathrm{hull},i}$, circularity, extent fill ratio, and aspect ratio (Figure~\ref{fig:geom_examples}). Mann--Whitney U \cite{mann1947test} and Cliff's $\delta$ \cite{cliff1993dominance} across \textbf{16,301 primary particles} (Table~\ref{tab:morphometry}, Figure~\ref{fig:morph_plots}) show strong size separation ($p < 10^{-100}$, coarse $+42.8\%$ mean area) while shape (\texttt{aspect\_ratio} $p=0.54$, \texttt{solidity} $p=0.19$) is invariant. Rotated ellipse and Feret axes were validated on 147 components ($r \ge 0.95$).
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\textwidth}\includegraphics[width=\textwidth]{figures/geometry_examples/geom_example_01_train.jpg}\caption{Ex1: Contours, hulls, rotated boxes.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.49\textwidth}\includegraphics[width=\textwidth]{figures/geometry_examples/geom_example_02_train.jpg}\caption{Ex2: Multi-shoot contour extraction.}\end{subfigure}
+\caption{OpenCV morphometric feature extraction overlays from SAM3 masks ($t=0.5$).}
+\label{fig:geom_examples}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{Fine vs. coarse morphometric separation on 16,301 primary particles ($t=0.5$).}
+\label{tab:morphometry}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{0.92}
+\begin{tabular}{@{}lrrrrl@{}}
+\toprule
+\textbf{Metric} & \textbf{Fine Med.} & \textbf{Coarse Med.} & \textbf{Ratio (F/C)} & \textbf{Cliff's $\delta$} & \textbf{MW-U $p$-value} \\
+\midrule
+\texttt{mask\_area\_pixels}         & 11,011.5 & 15,781.0 & 0.698 & $-0.2445$ & $7.34 \times 10^{-159}$ \\
+\texttt{equivalent\_diameter\_px}   & 118.41   & 141.75   & 0.835 & $-0.2445$ & $7.34 \times 10^{-159}$ \\
+\texttt{convex\_hull\_area\_pixels} & 19,905.8 & 29,026.5 & 0.686 & $-0.2493$ & $4.36 \times 10^{-165}$ \\
+\texttt{perimeter\_pixels}          & 796.41   & 980.62   & 0.812 & $-0.2135$ & $1.40 \times 10^{-121}$ \\
+\texttt{extent\_fill\_ratio}        & 0.337    & 0.355    & 0.948 & $-0.0661$ & $3.97 \times 10^{-13}$ \\
+\texttt{circularity}                & 0.223    & 0.215    & 1.036 & $+0.0371$ & $4.67 \times 10^{-5}$ \\
+\texttt{aspect\_ratio}              & 1.511    & 1.509    & 1.001 & $+0.0056$ & $0.540$ (n.s.) \\
+\texttt{solidity}                   & 0.582    & 0.579    & 1.006 & $+0.0120$ & $0.189$ (n.s.) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.32\textwidth}\includegraphics[width=\textwidth,height=2.4cm,keepaspectratio]{figures/graphs/morphometric_effect_sizes.jpg}\caption{Cliff's $\delta$ effect sizes.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.33\textwidth}\includegraphics[width=\textwidth,height=2.4cm,keepaspectratio]{figures/graphs/particle_size_distributions.jpg}\caption{Size distributions.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.33\textwidth}\includegraphics[width=\textwidth,height=2.4cm,keepaspectratio]{figures/graphs/fine_coarse_geometry.jpg}\caption{Area and solidity by class.}\end{subfigure}
+\caption{Morphometric separation across 16,301 particles: size separates strongly while shape is invariant.}
+\label{fig:morph_plots}
+\end{figure}
+
+\section{Dual-Method Mathematical Framework (\texttt{tea\_flc\_dual\_method})}
+Running in 28.4\,s purely downstream on the 16,301 cached unique-stem SAM3 masks (Figure~\ref{fig:dual_method_flowchart}), our framework computes both pooled FLC\% (summed across all shoots) and per-image FLC\% ($N=3,311$ valid images) across two complementary tracks without tuning any parameter toward a target:
+\begin{itemize}[leftmargin=1.3em,itemsep=1.5pt]
+  \item \textbf{Method A — Ballometric-Inspired Proxies (6 Estimators):} Emulates Tocklai's 100-ball mass-referenced sorting via particle size-distribution (PSD) and geometry weights $w_i$: (1) \emph{Count} ($w_i=1$, unweighted), (2) \emph{Equivalent Diameter} ($D_{\mathrm{eq},i} \propto A_i^{0.5}$), (3) \emph{Projected Area} ($A_i$, identical to \texttt{M3b}), (4) \emph{PSD Sieve Terciles} (bins all particles into unlabeled diameter terciles $q_{33.3}, q_{66.7}$ and assigns each bin's median diameter), (5) \emph{PSD Quantile Rank} ($\mathrm{rank}(D_{\mathrm{eq},i})/N \in (0,1]$, strictly scale-invariant), and (6) the \emph{Geometry-Weighted Index}:
+  \begin{equation}
+    B_i = (\tilde{A}_i)^{\alpha} (\tilde{S}_i)^{\beta} (\tilde{D}_i)^{\gamma} \propto A_i^{p_{\mathrm{eff}}} S_i^{\beta}, \qquad p_{\mathrm{eff}} = \alpha + 0.5\gamma,
+  \end{equation}
+  where \texttt{median\_ratio\_scaled} normalization ($\tilde{x}_i = \max(x_i/\mathrm{med}(x), 10^{-6})$ for size; $\max(S_i, 10^{-4})$ for solidity) removes global pixel scale, and symmetric defaults ($\alpha=\beta=\gamma=0.5 \implies p_{\mathrm{eff}}=0.75$) sit midway between diameter ($p=0.5$) and area ($p=1.0$). We also sweep \texttt{minmax\_0\_1} and softplus \texttt{zscore\_positive} across 75 total Ballometric configurations.
+
+  \item \textbf{Method B — Gravimetric-Inspired Mass Proxies (8 Estimators):} Models relative particle mass across three physical-allometric families:
+  \begin{equation}
+    M_i = k_{\mathrm{class}(i)} \cdot \left(\frac{A_i}{A_{\mathrm{ref}}}\right)^{\alpha} \cdot (\mathrm{Shape}_i)^{\beta}, \qquad A_{\mathrm{ref}} = \mathrm{median}(A) = 13{,}448\,\mathrm{px}^2.
+  \end{equation}
+  Within any fixed-height photo of scale $s$ (mm/px), physical area $s^2 A_i$ cancels $s^{2\alpha}$ identically between numerator and denominator in per-image FLC\%. Family \textbf{B1} ($\beta=0, k_f=k_c=1$) tests the planar sheet hypothesis ($\alpha=1.0$, $m_i=\rho t A_i$) and 3D isometric allometry ($\alpha=1.5$, derived from $A \propto L^2 \implies V \propto L^3 \propto A^{1.5}$ \cite{niklas1994plant}). Family \textbf{B2} ($\beta=0.5$) adds \texttt{solidity} or \texttt{1/aspect\_ratio}, shifting FLC\% by $<0.34$\,pp across 40 shape configurations because shape does not separate classes. Family \textbf{B3} ($\alpha=1.0$) divides separate planar mass equations by $\rho_c t_c$ to collapse four unobservable constants into one dimensionless density--thickness ratio $r = (\rho_f t_f)/(\rho_c t_c)$, tested at $r\in\{0.75, 1.00, 1.25\}$ and swept across 48 $(\alpha, r)$ grid points.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\resizebox{0.96\textwidth}{!}{%
+\begin{tikzpicture}[node distance=0.45cm and 1.0cm]
+  \node[pdark, text width=2.5cm] (feat) {\includegraphics[width=1.55cm,height=1.35cm,keepaspectratio]{figures/pipeline_stages/ex1_04_sam3_instances_t05.jpg}\\[1pt] \textbf{Cached Geometry}\\16,301 unique masks\\($A_i, D_{\mathrm{eq},i}, S_i, \mathrm{AR}_i$)};
+  \node[pnode, text width=3.1cm, right=1.0cm of feat] (a) {\includegraphics[width=1.4cm,height=1.2cm,keepaspectratio]{figures/flow_icons/icon_ballometric.jpg}\\[1pt] \textbf{Method A: Ballometric (6)}\\$B_i{=}\tilde{A}^\alpha \tilde{S}^\beta \tilde{D}^\gamma$ ($p_{\mathrm{eff}}{=}0.75$)};
+  \node[pnode, text width=3.1cm, above=0.45cm of a] (b) {\includegraphics[width=1.4cm,height=1.2cm,keepaspectratio]{figures/pipeline_stages/ex1_02_coco_boxes.jpg}\\[1pt] \textbf{4 Baselines (M1--M3b)}\\Count, BBox, Union, Inst. Sum};
+  \node[pnode, text width=3.1cm, below=0.45cm of a] (g) {\includegraphics[width=1.4cm,height=1.2cm,keepaspectratio]{figures/flow_icons/icon_gravimetric.jpg}\\[1pt] \textbf{Method B: Gravimetric (8)}\\B1 ($A^{1.0,1.5}$), B2 ($S^\beta$), B3 ($r$)};
+  \node[pdark, text width=2.8cm, right=1.0cm of a] (agg) {\includegraphics[width=1.95cm,height=1.35cm,keepaspectratio]{figures/graphs/estimator_comparison.jpg}\\[1pt] \textbf{18-Estimator Suite}\\2,000-iter Bootstrap CIs\\+ 123 Sensitivity Sweeps};
+  \draw[parrow] (feat.east) -- ++(0.45,0) |- (b.west);
+  \draw[parrow] (feat.east) -- (a.west);
+  \draw[parrow] (feat.east) -- ++(0.45,0) |- (g.west);
+  \coordinate (outbus) at ([xshift=-0.45cm]agg.west);
+  \draw[parrow] (b.east) -- (outbus |- b.east) |- ([yshift=0.25cm]agg.west);
+  \draw[parrow] (a.east) -- (agg.west);
+  \draw[parrow] (g.east) -- (outbus |- g.east) |- ([yshift=-0.25cm]agg.west);
+\end{tikzpicture}%
+}
+\caption{\textbf{Downstream Dual-Method Pipeline (\texttt{tea\_flc\_dual\_method}, 28.4\,s):} 16,301 deduplicated SAM3 masks feed three parallel tracks: (top) 4 count/area baselines, (middle) 6 Ballometric PSD & geometry-weighted indices ($p_{\mathrm{eff}}=0.75$), and (bottom) 8 Gravimetric planar/allometric/thickness-ratio mass proxies, aggregated into pooled + per-image FLC\% with 2,000-iteration bootstrap CIs and full parameter sweeps.}
+\label{fig:dual_method_flowchart}
+\end{figure}
+
+\section{Quantitative Results, Sensitivity, and Robustness}
+Table~\ref{tab:all_18} and Figures~\ref{fig:comparison_overlays}--\ref{fig:robustness_ambiguity} report all 18 estimators with 2,000-iteration photo-level bootstrap 95\% CIs \cite{efron1979bootstrap} ($N=3,311$), forming an ordered spectrum from \textbf{29.42\% to 44.25\%}. Across 75 Ballometric configs (28.64\%--44.36\%) and 48 Gravimetric $(\alpha, r)$ configs (16.71\%--56.99\%), $r$ dominates uncertainty while shape adds $<0.34$\,pp, threshold drift is $\le 1.03$\,pp, split spread is $<2$\,pp, and \texttt{unsure}/\texttt{touching} labels add a $\sim$7.5\,pp window.
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\textwidth}\includegraphics[width=\textwidth]{figures/comparison_overlays/comparison_overlay_01_train.jpg}\caption{Train example 1 (\texttt{folder-leaf-70-183}).}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.49\textwidth}\includegraphics[width=\textwidth]{figures/comparison_overlays/comparison_overlay_02_train.jpg}\caption{Train example 2.}\end{subfigure}
+
+\vspace{2pt}
+\begin{subfigure}[b]{0.49\textwidth}\includegraphics[width=\textwidth]{figures/comparison_overlays/comparison_overlay_05_valid.jpg}\caption{Valid example 1.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.49\textwidth}\includegraphics[width=\textwidth]{figures/comparison_overlays/comparison_overlay_06_valid.jpg}\caption{Valid example 2.}\end{subfigure}
+\caption{Per-image visual comparisons: original image, SAM3 instance overlay, and 8-estimator FLC\% bar chart.}
+\label{fig:comparison_overlays}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{All 18 FLC\% estimators on the deduplicated unique-stem cohort ($t=0.5$, $N=3,311$ valid images).}
+\label{tab:all_18}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{0.9}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+\textbf{Track} & \textbf{Estimator} & \textbf{Pooled FLC\%} & \textbf{95\% Bootstrap CI} & \textbf{Mean \%} & \textbf{Median \%} \\
+\midrule
+Baseline    & \texttt{M1\_annotation\_count}             & 44.25\% & [43.33, 45.13] & 42.81\% & 40.00\% \\
+Baseline    & \texttt{M2\_bbox\_area}                    & 37.36\% & [36.39, 38.30] & 38.75\% & 36.64\% \\
+Baseline    & \texttt{M3a\_sam3\_mask\_union}            & 35.65\% & [34.66, 36.66] & 37.49\% & 33.33\% \\
+Baseline    & \texttt{M3b\_sam3\_mask\_instance\_sum}    & 35.73\% & [34.73, 36.73] & 37.52\% & 33.46\% \\
+Ballometric & \texttt{ballometric\_count\_proportion}    & 44.24\% & [43.32, 45.12] & 42.80\% & 40.00\% \\
+Ballometric & \texttt{ballometric\_psd\_sieve\_weighted} & 41.03\% & [40.11, 41.94] & 40.71\% & 39.68\% \\
+Ballometric & \texttt{ballometric\_equiv\_diameter}      & 39.86\% & [38.96, 40.79] & 39.87\% & 38.41\% \\
+Ballometric & \texttt{ballometric\_psd\_rank\_weighted}  & 38.21\% & [37.26, 39.18] & 38.72\% & 36.84\% \\
+Ballometric & \texttt{ballometric\_geometry\_index}      & 37.67\% & [36.69, 38.67] & 38.64\% & 35.25\% \\
+Ballometric & \texttt{ballometric\_projected\_area}      & 35.73\% & [34.73, 36.73] & 37.52\% & 33.46\% \\
+Gravimetric & \texttt{gravimetric\_b1\_planar\_a10}      & 35.73\% & [34.73, 36.73] & 37.52\% & 33.46\% \\
+Gravimetric & \texttt{gravimetric\_b1\_allometric\_a15}  & 31.96\% & [30.76, 33.18] & 35.77\% & 29.31\% \\
+Gravimetric & \texttt{gravimetric\_b2\_solidity\_a10}    & 35.63\% & [34.59, 36.70] & 37.56\% & 32.58\% \\
+Gravimetric & \texttt{gravimetric\_b2\_solidity\_a15}    & 31.91\% & [30.61, 33.21] & 35.84\% & 28.57\% \\
+Gravimetric & \texttt{gravimetric\_b2\_inv\_ar\_a10}      & 35.54\% & [34.52, 36.60] & 37.33\% & 32.92\% \\
+Gravimetric & \texttt{gravimetric\_b3\_thickness\_r075}  & 29.42\% & [28.52, 30.34] & 33.35\% & 27.38\% \\
+Gravimetric & \texttt{gravimetric\_b3\_thickness\_r100}  & 35.73\% & [34.73, 36.73] & 37.52\% & 33.46\% \\
+Gravimetric & \texttt{gravimetric\_b3\_thickness\_r125}  & 41.00\% & [39.94, 42.05] & 40.86\% & 38.59\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.53\textwidth}\includegraphics[width=\textwidth,height=3.0cm,keepaspectratio]{figures/graphs/estimator_comparison.jpg}\caption{Pooled FLC\% with 95\% CIs.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.45\textwidth}\includegraphics[width=\textwidth,height=3.0cm,keepaspectratio]{figures/graphs/flc_distributions.jpg}\caption{Per-image distributions.}\end{subfigure}
+\caption{Ordered 18-estimator spectrum (29.42\%--44.25\%) and per-image distributions.}
+\label{fig:estimator_comparison}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.53\textwidth}\includegraphics[width=\textwidth,height=3.0cm,keepaspectratio]{figures/graphs/parameter_heatmaps.jpg}\caption{2D sweeps: Ballometric and B3.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.45\textwidth}\includegraphics[width=\textwidth,height=3.0cm,keepaspectratio]{figures/graphs/sensitivity_curves.jpg}\caption{1D sensitivity vs. $r, \alpha$.}\end{subfigure}
+\caption{Sensitivity sweeps: 75 Ballometric configs (28.64\%--44.36\%) and 48 Gravimetric configs (16.71\%--56.99\%, dominated by $r$).}
+\label{fig:sensitivity}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.52\textwidth}\includegraphics[width=\textwidth,height=3.0cm,keepaspectratio]{figures/graphs/robustness_analysis.jpg}\caption{Split and threshold stability.}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.46\textwidth}\includegraphics[width=\textwidth,height=3.0cm,keepaspectratio]{figures/graphs/ambiguity_analysis.jpg}\caption{Ambiguity bounds (\texttt{unsure}/\texttt{touching}).}\end{subfigure}
+\caption{Robustness: threshold drift $\le 1.03$\,pp, split spread $< 2$\,pp, augmentation drift $< 0.45$\,pp, and $\sim$7.5\,pp ambiguity window.}
+\label{fig:robustness_ambiguity}
+\end{figure}
+
+\section{Stated Limitations, Assumptions, and Calibration Roadmap}
+\begin{table}[htbp]
+\centering
+\caption{Epistemic ledger: verified findings vs. stated limitations.}
+\label{tab:limitations}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{0.92}
+\begin{tabular}{@{}p{2.9cm}p{5.5cm}p{6.0cm}@{}}
+\toprule
+\textbf{Dimension} & \textbf{Supported by Data} & \textbf{Stated Limitation} \\
+\midrule
+Physical Ground Truth & Internal consistency across 18 proxies & No paired weights or Ballometric readings; no accuracy claim \\
+2D Projection & Exact per-image pixel scale cancellation & Cannot observe leaf thickness, moisture, or density ($r$) \\
+Box Prompts & 99.997\% SAM3 mask yield & Relies on COCO boxes; no polygon ground truth for IoU \\
+Morphometry & Size separates classes ($p < 10^{-100}$) & Shape adds $< 0.34$\,pp; single variety, variable height \\
+Ambiguous Labels & Bounded via $[0, 1]$ sweep ($\sim$7.5\,pp) & 69.4\% of \texttt{touching} clusters fragment (mean 5.08 islands) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent\textbf{Calibration Roadmap:} (1) Collect $\ge 20$--$30$ paired tea lots with calibrated overhead imagery, balance masses $(m_f, m_c)$, and Tocklai Ballometric counts to fit $(r, \alpha, \beta, \gamma)$; (2) run an inter-annotator study on \texttt{unsure} shoots and store RLE masks for full-cohort ellipse/Feret metrics; (3) add monocular depth cues and multi-cultivar validation (Assam, Darjeeling).
+
+{\footnotesize
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+}
+
+\end{document}

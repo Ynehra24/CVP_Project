@@ -1,0 +1,48 @@
+{
+  "project_name": "Dual-Method Tea Fine Leaf Content (FLC) Estimation Framework",
+  "version": "1.0.0",
+  "paths": {
+    "dataset_root": "/Users/yatharthnehva/Downloads/tea project.v2i.coco",
+    "v3_train_run_dir": "/Users/yatharthnehva/Downloads/TEA_FLC_FULL_TRAIN_V3",
+    "v4_valid_test_run_dir": "/Users/yatharthnehva/Downloads/TEA_FLC_VALID_TEST_V4",
+    "output_dir": "/Users/yatharthnehva/Downloads/TEA_FLC_DUAL_METHOD_FINAL",
+    "workspace_code_dir": "/Users/yatharthnehva/Desktop/CVP_Project/tea_flc_dual_method"
+  },
+  "execution": {
+    "random_seed": 42,
+    "bootstrap_iterations": 2000,
+    "baseline_mask_threshold": 0.5,
+    "all_mask_thresholds": [0.3, 0.4, 0.5, 0.6, 0.7],
+    "float_precision_note": "float32-consistent scalar storage matching V3/V4 MPS inference outputs; double accumulation used for variance/bootstrap stability"
+  },
+  "ballometric": {
+    "default_alpha": 0.5,
+    "default_beta": 0.5,
+    "default_gamma": 0.5,
+    "default_shape_descriptor": "solidity",
+    "default_normalization": "median_ratio_scaled",
+    "alpha_grid": [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5],
+    "beta_grid": [0.0, 0.5, 1.0],
+    "gamma_grid": [0.0, 0.5, 1.0],
+    "shape_descriptors": ["solidity", "circularity", "compactness_schwartzberg", "extent_fill_ratio"],
+    "normalization_methods": ["median_ratio_scaled", "minmax_0_1", "zscore_positive"]
+  },
+  "gravimetric": {
+    "default_b1_alpha": 1.0,
+    "default_b1_allometric_alpha": 1.5,
+    "default_b2_alpha": 1.0,
+    "default_b2_beta": 0.5,
+    "default_b2_shape": "solidity",
+    "default_b3_ratio": 1.0,
+    "alpha_grid": [0.5, 0.75, 1.0, 1.25, 1.5, 2.0],
+    "thickness_ratio_grid": [0.5, 0.75, 0.85, 1.0, 1.15, 1.25, 1.5, 2.0],
+    "shape_beta_grid": [-0.5, 0.0, 0.25, 0.5, 1.0],
+    "shape_descriptors": ["solidity", "compactness_schwartzberg", "inv_aspect_ratio", "circularity"]
+  },
+  "ambiguity": {
+    "unsure_probabilities": [0.0, 0.25, 0.5, 0.75, 1.0],
+    "touching_probabilities": [0.0, 0.5, 1.0],
+    "default_fractional_unsure": 0.5,
+    "default_fractional_touching": 0.0
+  }
+}
